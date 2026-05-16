@@ -3,13 +3,17 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from main import (
+    SUMMARY_INSTRUCTIONS,
     ValidationError,
     build_summary_input,
     get_audio,
     get_transcript,
     load_openai_api_key,
     load_openai_model,
+    parse_args,
+    run,
     summarize_transcript,
+    update_post_content,
     validate_audio_status,
     validate_post_content_is_empty,
 )
@@ -68,6 +72,15 @@ def engine():
 def test_missing_audio_aborts(engine):
     with pytest.raises(ValidationError, match="No existe audio"):
         get_audio(engine, 999)
+
+
+def test_parse_args_accepts_overwrite(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["main.py", "123", "--overwrite"])
+
+    args = parse_args()
+
+    assert args.audio_id == 123
+    assert args.overwrite is True
 
 
 def test_invalid_audio_status_aborts(engine):
@@ -134,8 +147,35 @@ def test_transcript_is_joined_in_time_order(engine):
     assert get_transcript(engine, 1) == "hola mundo"
 
 
+def test_update_post_content_persists_markdown(engine):
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO posts (id, content) VALUES (10, '')"))
+
+    update_post_content(engine, 10, "## Resumen\n\nContenido")
+
+    with engine.connect() as connection:
+        content = connection.execute(
+            text("SELECT content FROM posts WHERE id = :id"), {"id": 10}
+        ).scalar_one()
+
+    assert content == "## Resumen\n\nContenido"
+
+
+def test_update_post_content_requires_existing_post(engine):
+    with pytest.raises(ValidationError, match="No se pudo actualizar post"):
+        update_post_content(engine, 999, "contenido")
+
+
 def test_build_summary_input_wraps_transcript():
     assert build_summary_input("hola mundo") == "Transcripción:\n\nhola mundo"
+
+
+def test_summary_instructions_require_timestamps_at_item_start():
+    assert "debe empezar con un timestamp" in SUMMARY_INSTRUCTIONS
+    assert "primer contenido del ítem" in SUMMARY_INSTRUCTIONS
+    assert "[0:01:30](#play-0:01:30)" in SUMMARY_INSTRUCTIONS
+    assert "No pongas el timestamp al final" in SUMMARY_INSTRUCTIONS
+    assert "• [0:01:30](#play-0:01:30) Entrada" in SUMMARY_INSTRUCTIONS
 
 
 def test_load_openai_model_reads_environment(monkeypatch):
@@ -201,3 +241,165 @@ def test_summarize_transcript_calls_openai_responses_api():
     assert client.responses.request["input"] == (
         "Transcripción:\n\ntranscripción completa"
     )
+
+
+def test_run_updates_post_content(monkeypatch, engine):
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO audios (id, post_id, speech_to_text_status)
+                VALUES (1, 10, 2)
+                """
+            )
+        )
+        connection.execute(text("INSERT INTO posts (id, content) VALUES (10, '')"))
+        connection.execute(
+            text("INSERT INTO texts (audio_id, time, text) VALUES (1, 10, 'hola')")
+        )
+
+    class FakeOpenAI:
+        def __init__(self, api_key):
+            self.api_key = api_key
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return None
+
+    class EngineProxy:
+        def __init__(self, wrapped_engine):
+            self.wrapped_engine = wrapped_engine
+            self.disposed = False
+
+        def connect(self):
+            return self.wrapped_engine.connect()
+
+        def begin(self):
+            return self.wrapped_engine.begin()
+
+        def dispose(self):
+            self.disposed = True
+
+    engine_proxy = EngineProxy(engine)
+
+    monkeypatch.setattr("main.load_database_url", lambda: "sqlite+pysqlite://")
+    monkeypatch.setattr("main.load_openai_model", lambda: "gpt-test")
+    monkeypatch.setattr("main.load_openai_api_key", lambda: "test-key")
+    monkeypatch.setattr("main.create_database_engine", lambda _database_url: engine_proxy)
+    monkeypatch.setattr("main.OpenAI", FakeOpenAI)
+    monkeypatch.setattr(
+        "main.summarize_transcript",
+        lambda transcript, client, model: "## Resumen\n\nContenido generado",
+    )
+
+    assert run(1) is None
+    assert engine_proxy.disposed is True
+
+    with engine.connect() as connection:
+        content = connection.execute(
+            text("SELECT content FROM posts WHERE id = :id"), {"id": 10}
+        ).scalar_one()
+
+    assert content == "## Resumen\n\nContenido generado"
+
+
+def test_run_aborts_when_post_has_content_without_overwrite(monkeypatch, engine):
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO audios (id, post_id, speech_to_text_status)
+                VALUES (1, 10, 2)
+                """
+            )
+        )
+        connection.execute(
+            text("INSERT INTO posts (id, content) VALUES (10, 'contenido previo')")
+        )
+
+    class EngineProxy:
+        def __init__(self, wrapped_engine):
+            self.wrapped_engine = wrapped_engine
+
+        def connect(self):
+            return self.wrapped_engine.connect()
+
+        def begin(self):
+            return self.wrapped_engine.begin()
+
+        def dispose(self):
+            return None
+
+    monkeypatch.setattr("main.load_database_url", lambda: "sqlite+pysqlite://")
+    monkeypatch.setattr("main.load_openai_model", lambda: "gpt-test")
+    monkeypatch.setattr("main.load_openai_api_key", lambda: "test-key")
+    monkeypatch.setattr(
+        "main.create_database_engine", lambda _database_url: EngineProxy(engine)
+    )
+
+    with pytest.raises(ValidationError, match="ya tiene contenido"):
+        run(1)
+
+
+def test_run_overwrites_existing_post_content(monkeypatch, engine):
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO audios (id, post_id, speech_to_text_status)
+                VALUES (1, 10, 2)
+                """
+            )
+        )
+        connection.execute(
+            text("INSERT INTO posts (id, content) VALUES (10, 'contenido previo')")
+        )
+        connection.execute(
+            text("INSERT INTO texts (audio_id, time, text) VALUES (1, 10, 'hola')")
+        )
+
+    class FakeOpenAI:
+        def __init__(self, api_key):
+            self.api_key = api_key
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return None
+
+    class EngineProxy:
+        def __init__(self, wrapped_engine):
+            self.wrapped_engine = wrapped_engine
+
+        def connect(self):
+            return self.wrapped_engine.connect()
+
+        def begin(self):
+            return self.wrapped_engine.begin()
+
+        def dispose(self):
+            return None
+
+    monkeypatch.setattr("main.load_database_url", lambda: "sqlite+pysqlite://")
+    monkeypatch.setattr("main.load_openai_model", lambda: "gpt-test")
+    monkeypatch.setattr("main.load_openai_api_key", lambda: "test-key")
+    monkeypatch.setattr(
+        "main.create_database_engine", lambda _database_url: EngineProxy(engine)
+    )
+    monkeypatch.setattr("main.OpenAI", FakeOpenAI)
+    monkeypatch.setattr(
+        "main.summarize_transcript",
+        lambda transcript, client, model: "## Resumen\n\nNuevo contenido",
+    )
+
+    assert run(1, overwrite=True) is None
+
+    with engine.connect() as connection:
+        content = connection.execute(
+            text("SELECT content FROM posts WHERE id = :id"), {"id": 10}
+        ).scalar_one()
+
+    assert content == "## Resumen\n\nNuevo contenido"

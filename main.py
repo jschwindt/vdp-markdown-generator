@@ -15,7 +15,7 @@ SUMMARY_INSTRUCTIONS = """
 Sos un editor experto en convertir transcripciones de audio en resúmenes claros.
 
 Entrada:
-- Recibirás una transcripción en texto plano. Cada línea de la transcripción corresponde a un fragmento de texto extraído del audio, ordenado cronológicamente. Entre llaves, se indicará el tiempo en segundos del fragmento en el audio, en el resumen se podrá usar este valor al comienzo de cada segmento significativo.
+- Recibirás una transcripción en texto plano. Cada línea de la transcripción corresponde a un fragmento de texto extraído del audio, ordenado cronológicamente. Entre llaves, se indicará el tiempo en segundos del fragmento en el audio.
 - El texto viene de speech-to-text, por lo que puede contener repeticiones,
   muletillas, cortes, errores menores o frases sin puntuación perfecta.
 - El texto corresponde a un programa de radio llamado "La venganza será terrible" de Alejandro Dolina. El programa tiene una estructura general que incluye:
@@ -38,33 +38,39 @@ Tarea:
 
 Salida:
 - Devolvé Markdown válido.
-- Agregar timespamps en cada segmento significativo, usando el formato [0:00:00](#play-0:00:00) donde se pasó a h:mm:ss el timespamp original de la transcripción.
+- Cada ítem o segmento significativo del texto de salida debe empezar con un timestamp.
+- El timestamp debe ser el primer contenido del ítem, antes del título o descripción.
+- Convertí los segundos de la transcripción al formato H:MM:SS.
+- Usá exactamente este formato de link Markdown: [0:01:30](#play-0:01:30).
+- Ejemplo: si la transcripción indica {90}, el ítem debe comenzar con [0:01:30](#play-0:01:30).
+- No pongas el timestamp al final del ítem.
+- Si un ítem resume varios fragmentos, usá el timestamp del primer fragmento relevante.
 - Usá este formato general como ejemplo para el resumen, adaptándolo según el contenido de la transcripción:
 
 ## Estudios Radio AM 750
 ##### Alejandro Dolina, Patricio Barton
 
 ###### Introducción
-• Entrada [0:01:30](#play-0:01:30)
+• [0:01:30](#play-0:01:30) Entrada
 
 ###### Segmento Inicial
-• ¿Quieres contruir tu propia calesita? [0:09:41](#play-0:09:41)
-• Oyentes
+• [0:09:41](#play-0:09:41) ¿Quieres contruir tu propia calesita?
+• [0:18:22](#play-0:18:22) Oyentes
 
 ###### Segmento Dispositivo
-• Los payasos [0:52:14](#play-0:52:14)
-• Me suena quizá a Horacio Ferrer [1:05:44](#play-1:05:44)
+• [0:52:14](#play-0:52:14) Los payasos
+• [1:05:44](#play-1:05:44) Me suena quizá a Horacio Ferrer
 
 ###### Segmento Humorístico
-• La paciencia como factor fundamental en diversas profesiones
+• [1:14:03](#play-1:14:03) La paciencia como factor fundamental en diversas profesiones
 
 ###### Sordo Gancé / Manuel Moreira
-• Presentación
-• _"Añoranzas"_ ♫ (José María Aguilar)
-• _"Once Upon a Long Ago"_ ♫ (Paul McCartney)
-• _"El Motivo"_ ♫ (Pascual Contursi/Juan Carlos Cobián)
-• _"María Ninguém"_ ♫ (Carlos Lyra/[João Gilberto](https://www.youtube.com/watch?v=pb2NLNHpFCA))
-• _"Sucu Sucu"_ ♫ (Tarateño Rojas)
+• [1:22:10](#play-1:22:10) Presentación
+• [1:24:31](#play-1:24:31) _"Añoranzas"_ ♫ (José María Aguilar)
+• [1:28:45](#play-1:28:45) _"Once Upon a Long Ago"_ ♫ (Paul McCartney)
+• [1:33:02](#play-1:33:02) _"El Motivo"_ ♫ (Pascual Contursi/Juan Carlos Cobián)
+• [1:37:19](#play-1:37:19) _"María Ninguém"_ ♫ (Carlos Lyra/[João Gilberto](https://www.youtube.com/watch?v=pb2NLNHpFCA))
+• [1:41:08](#play-1:41:08) _"Sucu Sucu"_ ♫ (Tarateño Rojas)
 
 
 """.strip()
@@ -83,9 +89,14 @@ class Audio:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate an audio record, summarize its transcript, and print Markdown."
+        description="Validate an audio record, summarize its transcript, and update its post."
     )
     parser.add_argument("audio_id", type=int, help="ID del audio a procesar")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Actualizar posts.content aunque ya tenga contenido",
+    )
     return parser.parse_args()
 
 
@@ -211,7 +222,21 @@ def summarize_transcript(transcript: str, client: OpenAI, model: str) -> str:
     return response.output_text
 
 
-def run(audio_id: int) -> str:
+def update_post_content(engine: Engine, post_id: int, content: str) -> None:
+    query = text("""
+        UPDATE posts
+        SET content = :content
+        WHERE id = :post_id
+        """)
+
+    with engine.begin() as connection:
+        result = connection.execute(query, {"post_id": post_id, "content": content})
+
+    if result.rowcount != 1:
+        raise ValidationError(f"No se pudo actualizar post con id {post_id}")
+
+
+def run(audio_id: int, overwrite: bool = False) -> None:
     database_url = load_database_url()
     model = load_openai_model()
     api_key = load_openai_api_key()
@@ -220,12 +245,15 @@ def run(audio_id: int) -> str:
     try:
         audio = get_audio(engine, audio_id)
         validate_audio_status(audio)
-        validate_post_content_is_empty(engine, audio.post_id)
+        if not overwrite:
+            validate_post_content_is_empty(engine, audio.post_id)
 
         transcript = get_transcript(engine, audio.id)
 
         with OpenAI(api_key=api_key) as client:
-            return summarize_transcript(transcript, client, model)
+            summary = summarize_transcript(transcript, client, model)
+
+        update_post_content(engine, audio.post_id, summary)
     finally:
         engine.dispose()
 
@@ -234,12 +262,11 @@ def main() -> int:
     args = parse_args()
 
     try:
-        summary = run(args.audio_id)
+        run(args.audio_id, overwrite=args.overwrite)
     except (OpenAIError, SQLAlchemyError, ValidationError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
-    print(summary)
     return 0
 
 
