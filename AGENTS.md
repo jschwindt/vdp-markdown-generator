@@ -13,6 +13,7 @@ Objetivo actual:
 3. Leer la transcripción desde `texts`.
 4. Generar Markdown con OpenAI.
 5. Guardar el Markdown en `posts.content`.
+6. Reportar uso y costo estimado de OpenAI por `stderr`.
 
 ## Comandos
 
@@ -73,6 +74,11 @@ El modelo viene exclusivamente de `OPENAI_MODEL`; no hardcodear defaults nuevos
 en el código.
 
 El cliente debe recibir la API key explícitamente desde `load_openai_api_key()`.
+
+`summarize_transcript()` devuelve un `SummaryResult` con el Markdown, tokens de
+uso y costo estimado. Si se agregan modelos nuevos, actualizar `MODEL_PRICING`
+con precios por 1M tokens y tests correspondientes. No inventar precios: usar
+la página oficial de pricing de OpenAI como fuente.
 
 ## Prompt
 

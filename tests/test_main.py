@@ -1,11 +1,18 @@
+from decimal import Decimal
+from types import SimpleNamespace
+
 import pytest
 
 from sqlalchemy import create_engine, text
 
 from main import (
     SUMMARY_INSTRUCTIONS,
+    OpenAIUsage,
+    SummaryResult,
     ValidationError,
     build_summary_input,
+    calculate_openai_cost,
+    format_openai_usage_report,
     get_audio,
     get_transcript,
     load_openai_api_key,
@@ -218,6 +225,12 @@ def test_load_openai_api_key_requires_environment(monkeypatch):
 def test_summarize_transcript_calls_openai_responses_api():
     class FakeResponse:
         output_text = "# Resumen\n\nTexto resumido"
+        usage = SimpleNamespace(
+            input_tokens=1000,
+            input_tokens_details=SimpleNamespace(cached_tokens=100),
+            output_tokens=200,
+            total_tokens=1200,
+        )
 
     class FakeResponses:
         def __init__(self):
@@ -235,11 +248,46 @@ def test_summarize_transcript_calls_openai_responses_api():
 
     summary = summarize_transcript("transcripción completa", client, "gpt-test")
 
-    assert summary == "# Resumen\n\nTexto resumido"
+    assert summary.content == "# Resumen\n\nTexto resumido"
+    assert summary.usage.input_tokens == 1000
+    assert summary.usage.cached_input_tokens == 100
+    assert summary.usage.output_tokens == 200
+    assert summary.usage.total_tokens == 1200
+    assert summary.cost_usd is None
     assert client.responses.request["model"] == "gpt-test"
     assert "Sos un editor experto" in client.responses.request["instructions"]
     assert client.responses.request["input"] == (
         "Transcripción:\n\ntranscripción completa"
+    )
+
+
+def test_calculate_openai_cost_for_gpt_54_mini():
+    usage = OpenAIUsage(
+        input_tokens=1000,
+        cached_input_tokens=100,
+        output_tokens=200,
+        total_tokens=1200,
+    )
+
+    assert calculate_openai_cost("gpt-5.4-mini", usage) == Decimal("0.0015825")
+
+
+def test_format_openai_usage_report_includes_tokens_and_cost():
+    result = SummaryResult(
+        content="## Resumen",
+        usage=OpenAIUsage(
+            input_tokens=1000,
+            cached_input_tokens=100,
+            output_tokens=200,
+            total_tokens=1200,
+        ),
+        cost_usd=Decimal("0.0015825"),
+    )
+
+    assert format_openai_usage_report("gpt-5.4-mini", result) == (
+        "OpenAI usage: model=gpt-5.4-mini, input_tokens=1000, "
+        "cached_input_tokens=100, output_tokens=200, total_tokens=1200, "
+        "estimated_cost_usd=$0.001582"
     )
 
 
@@ -291,7 +339,16 @@ def test_run_updates_post_content(monkeypatch, engine):
     monkeypatch.setattr("main.OpenAI", FakeOpenAI)
     monkeypatch.setattr(
         "main.summarize_transcript",
-        lambda transcript, client, model: "## Resumen\n\nContenido generado",
+        lambda transcript, client, model: SummaryResult(
+            content="## Resumen\n\nContenido generado",
+            usage=OpenAIUsage(
+                input_tokens=100,
+                cached_input_tokens=0,
+                output_tokens=20,
+                total_tokens=120,
+            ),
+            cost_usd=None,
+        ),
     )
 
     assert run(1) is None
@@ -392,7 +449,16 @@ def test_run_overwrites_existing_post_content(monkeypatch, engine):
     monkeypatch.setattr("main.OpenAI", FakeOpenAI)
     monkeypatch.setattr(
         "main.summarize_transcript",
-        lambda transcript, client, model: "## Resumen\n\nNuevo contenido",
+        lambda transcript, client, model: SummaryResult(
+            content="## Resumen\n\nNuevo contenido",
+            usage=OpenAIUsage(
+                input_tokens=100,
+                cached_input_tokens=0,
+                output_tokens=20,
+                total_tokens=120,
+            ),
+            cost_usd=None,
+        ),
     )
 
     assert run(1, overwrite=True) is None

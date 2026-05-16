@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 from dataclasses import dataclass
+from decimal import Decimal
 
 from dotenv import load_dotenv
 from openai import OpenAI, OpenAIError
@@ -18,21 +19,23 @@ Entrada:
 - Recibirás una transcripción en texto plano. Cada línea de la transcripción corresponde a un fragmento de texto extraído del audio, ordenado cronológicamente. Entre llaves, se indicará el tiempo en segundos del fragmento en el audio.
 - El texto viene de speech-to-text, por lo que puede contener repeticiones,
   muletillas, cortes, errores menores o frases sin puntuación perfecta.
-- El texto corresponde a un programa de radio llamado "La venganza será terrible" de Alejandro Dolina. El programa tiene una estructura general que incluye:
-  - Relatos cotidianos y mensajes: Los conductores comentan hechos de la vida diaria de Patricio Barton y leen mensajes de la audiencia.
-  - Disertación histórica o mitológica: Se narra un evento histórico, mitológico o cultural, seguido por la selección musical de "El discotecario", un personaje ficticio que elige un tango basado en la historia contada.
-  - Improvisación irónica: Se improvisan historias a partir de la lectura crítica de artículos de revistas (generalmente femeninas) u otras fuentes.
+- El texto corresponde a un programa de radio en vivo llamado "La Venganza será Terrible" de Alejandro Dolina. El programa tiene una estructura general que incluye:
+  - Segmento Inicial: Los conductores comentan hechos de la vida diaria.
+  - Segmento Dispositivo: Se narra un evento histórico, mitológico o cultural, seguido por la selección musical, generalmente Alejandro Dolina elige un tango basado en la historia contada.
+  - Segmento Humorístico: Se improvisan historias a partir de la lectura crítica de artículos de revistas u otras fuentes.
   - Cierre musical: El programa finaliza con Alejandro Dolina (como Sordo Gancé) tocando el piano y cantando temas pedidos por el público, acompañado por el Trío Sin Nombre (Ale Dolina, Martín Dolina y Manuel Moreira).
 - El tono del programa es informal, humorístico y a veces filosófico, con frecuentes referencias a la cultura popular, historia y literatura.
 
 Tarea:
 - Resumí únicamente la información presente en la transcripción sin agregar nada que no esté explícitamente mencionado.
 - El resumen debe ser claro, conciso y estructurado, destacando los puntos más relevantes de la transcripción.
-- Evitá incluir detalles triviales o redundantes, enfocándote en los aspectos más significativos de la conversación.
 - Desechar cualquier parte de la transcripción que no aporte información relevante o que sea repetitiva, sin mencionar que se ha hecho esto.
 - Desechar publicidad, noticias, saludos, despedidas o cualquier otro contenido que no aporte valor al resumen.
+- Evitá incluir detalles triviales o redundantes, enfocándote en los aspectos más significativos de la conversación.
 - No inventes datos, nombres, fechas, conclusiones ni contexto externo.
+- No hacer mención a ningún frangmento o contenido que no pertenezca al programa en sí de "La venganza será terrible".
 - Conservá los puntos importantes y eliminá repeticiones o ruido verbal.
+- Que cada ítem de un listado sea bien breve de manera que no ocupe varias líneas, pero sin perder información relevante.
 - Si la transcripción no contiene información suficiente, indicalo claramente.
 - Si la transcripción no corresponde al programa "La venganza será terrible", indicalo claramente.
 
@@ -45,6 +48,8 @@ Salida:
 - Ejemplo: si la transcripción indica {90}, el ítem debe comenzar con [0:01:30](#play-0:01:30).
 - No pongas el timestamp al final del ítem.
 - Si un ítem resume varios fragmentos, usá el timestamp del primer fragmento relevante.
+- No dejar líneas en blanco entre ítems relacionados, pero sí entre segmentos claramente diferenciados.
+- Al final del resumen, dejar una línea en blanco e incluir una aclaracíon que diga: "_(Resumen generado automáticamente con IA, puede contener errores)_".
 - Usá este formato general como ejemplo para el resumen, adaptándolo según el contenido de la transcripción:
 
 ## Estudios Radio AM 750
@@ -72,7 +77,6 @@ Salida:
 • [1:37:19](#play-1:37:19) _"María Ninguém"_ ♫ (Carlos Lyra/[João Gilberto](https://www.youtube.com/watch?v=pb2NLNHpFCA))
 • [1:41:08](#play-1:41:08) _"Sucu Sucu"_ ♫ (Tarateño Rojas)
 
-
 """.strip()
 
 
@@ -85,6 +89,37 @@ class Audio:
     id: int
     post_id: int
     speech_to_text_status: int
+
+
+@dataclass(frozen=True)
+class ModelPricing:
+    input_per_million: Decimal
+    cached_input_per_million: Decimal
+    output_per_million: Decimal
+
+
+@dataclass(frozen=True)
+class OpenAIUsage:
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+@dataclass(frozen=True)
+class SummaryResult:
+    content: str
+    usage: OpenAIUsage
+    cost_usd: Decimal | None
+
+
+MODEL_PRICING = {
+    "gpt-5.4-mini": ModelPricing(
+        input_per_million=Decimal("0.75"),
+        cached_input_per_million=Decimal("0.075"),
+        output_per_million=Decimal("4.50"),
+    )
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -212,14 +247,78 @@ Transcripción:
 """.strip()
 
 
-def summarize_transcript(transcript: str, client: OpenAI, model: str) -> str:
+def get_nested_usage_value(source: object, *path: str) -> int:
+    current = source
+    for key in path:
+        if current is None:
+            return 0
+        if isinstance(current, dict):
+            current = current.get(key)
+        else:
+            current = getattr(current, key, None)
+
+    return int(current or 0)
+
+
+def extract_openai_usage(response: object) -> OpenAIUsage:
+    usage = getattr(response, "usage", None)
+    return OpenAIUsage(
+        input_tokens=get_nested_usage_value(usage, "input_tokens"),
+        cached_input_tokens=get_nested_usage_value(
+            usage, "input_tokens_details", "cached_tokens"
+        ),
+        output_tokens=get_nested_usage_value(usage, "output_tokens"),
+        total_tokens=get_nested_usage_value(usage, "total_tokens"),
+    )
+
+
+def calculate_openai_cost(model: str, usage: OpenAIUsage) -> Decimal | None:
+    pricing = MODEL_PRICING.get(model)
+    if pricing is None:
+        return None
+
+    billable_input_tokens = max(usage.input_tokens - usage.cached_input_tokens, 0)
+    total = (
+        Decimal(billable_input_tokens) * pricing.input_per_million
+        + Decimal(usage.cached_input_tokens) * pricing.cached_input_per_million
+        + Decimal(usage.output_tokens) * pricing.output_per_million
+    ) / Decimal(1_000_000)
+
+    return total
+
+
+def format_openai_usage_report(model: str, result: SummaryResult) -> str:
+    usage = result.usage
+    cost = (
+        "no disponible para este modelo"
+        if result.cost_usd is None
+        else f"${result.cost_usd:.6f}"
+    )
+
+    return (
+        "OpenAI usage: "
+        f"model={model}, "
+        f"input_tokens={usage.input_tokens}, "
+        f"cached_input_tokens={usage.cached_input_tokens}, "
+        f"output_tokens={usage.output_tokens}, "
+        f"total_tokens={usage.total_tokens}, "
+        f"estimated_cost_usd={cost}"
+    )
+
+
+def summarize_transcript(transcript: str, client: OpenAI, model: str) -> SummaryResult:
     response = client.responses.create(
         model=model,
         instructions=SUMMARY_INSTRUCTIONS,
         input=build_summary_input(transcript),
     )
+    usage = extract_openai_usage(response)
 
-    return response.output_text
+    return SummaryResult(
+        content=response.output_text,
+        usage=usage,
+        cost_usd=calculate_openai_cost(model, usage),
+    )
 
 
 def update_post_content(engine: Engine, post_id: int, content: str) -> None:
@@ -251,9 +350,10 @@ def run(audio_id: int, overwrite: bool = False) -> None:
         transcript = get_transcript(engine, audio.id)
 
         with OpenAI(api_key=api_key) as client:
-            summary = summarize_transcript(transcript, client, model)
+            summary_result = summarize_transcript(transcript, client, model)
 
-        update_post_content(engine, audio.post_id, summary)
+        update_post_content(engine, audio.post_id, summary_result.content)
+        print(format_openai_usage_report(model, summary_result), file=sys.stderr)
     finally:
         engine.dispose()
 

@@ -51,6 +51,12 @@ uv run python main.py 123 --overwrite
 Si el proceso termina correctamente, no imprime el Markdown. El resultado queda
 guardado en `posts.content` para el `post_id` asociado al audio.
 
+La CLI sí escribe por `stderr` un reporte operativo de la llamada a OpenAI:
+
+```text
+OpenAI usage: model=gpt-5.4-mini, input_tokens=1000, cached_input_tokens=100, output_tokens=200, total_tokens=1200, estimated_cost_usd=$0.001582
+```
+
 ## Validaciones
 
 Antes de llamar a OpenAI, el script verifica:
@@ -78,6 +84,24 @@ Si alguna validación falla, el proceso aborta y escribe el error en `stderr`.
 7. Envía la transcripción a OpenAI usando el modelo indicado por
    `OPENAI_MODEL`.
 8. Actualiza `posts.content` con el Markdown generado.
+9. Reporta tokens y costo estimado de OpenAI por `stderr`.
+
+## Costo de OpenAI
+
+El costo se calcula con los tokens reportados por la respuesta de OpenAI:
+
+- tokens de entrada no cacheados;
+- tokens de entrada cacheados;
+- tokens de salida.
+
+Para `gpt-5.4-mini`, la tabla interna usa precios estándar por 1M tokens:
+
+- input: USD 0.75;
+- cached input: USD 0.075;
+- output: USD 4.50.
+
+Si `OPENAI_MODEL` usa un modelo que no está en la tabla interna, el reporte
+muestra los tokens y deja el costo como no disponible.
 
 ## Formato esperado del resumen
 
