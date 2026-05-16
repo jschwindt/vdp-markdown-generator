@@ -1,0 +1,247 @@
+import argparse
+import os
+import sys
+from dataclasses import dataclass
+
+from dotenv import load_dotenv
+from openai import OpenAI, OpenAIError
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
+
+EXPECTED_SPEECH_TO_TEXT_STATUS = 2
+
+SUMMARY_INSTRUCTIONS = """
+Sos un editor experto en convertir transcripciones de audio en resúmenes claros.
+
+Entrada:
+- Recibirás una transcripción en texto plano. Cada línea de la transcripción corresponde a un fragmento de texto extraído del audio, ordenado cronológicamente. Entre llaves, se indicará el tiempo en segundos del fragmento en el audio, en el resumen se podrá usar este valor al comienzo de cada segmento significativo.
+- El texto viene de speech-to-text, por lo que puede contener repeticiones,
+  muletillas, cortes, errores menores o frases sin puntuación perfecta.
+- El texto corresponde a un programa de radio llamado "La venganza será terrible" de Alejandro Dolina. El programa tiene una estructura general que incluye:
+  - Relatos cotidianos y mensajes: Los conductores comentan hechos de la vida diaria de Patricio Barton y leen mensajes de la audiencia.
+  - Disertación histórica o mitológica: Se narra un evento histórico, mitológico o cultural, seguido por la selección musical de "El discotecario", un personaje ficticio que elige un tango basado en la historia contada.
+  - Improvisación irónica: Se improvisan historias a partir de la lectura crítica de artículos de revistas (generalmente femeninas) u otras fuentes.
+  - Cierre musical: El programa finaliza con Alejandro Dolina (como Sordo Gancé) tocando el piano y cantando temas pedidos por el público, acompañado por el Trío Sin Nombre (Ale Dolina, Martín Dolina y Manuel Moreira).
+- El tono del programa es informal, humorístico y a veces filosófico, con frecuentes referencias a la cultura popular, historia y literatura.
+
+Tarea:
+- Resumí únicamente la información presente en la transcripción sin agregar nada que no esté explícitamente mencionado.
+- El resumen debe ser claro, conciso y estructurado, destacando los puntos más relevantes de la transcripción.
+- Evitá incluir detalles triviales o redundantes, enfocándote en los aspectos más significativos de la conversación.
+- Desechar cualquier parte de la transcripción que no aporte información relevante o que sea repetitiva, sin mencionar que se ha hecho esto.
+- Desechar publicidad, noticias, saludos, despedidas o cualquier otro contenido que no aporte valor al resumen.
+- No inventes datos, nombres, fechas, conclusiones ni contexto externo.
+- Conservá los puntos importantes y eliminá repeticiones o ruido verbal.
+- Si la transcripción no contiene información suficiente, indicalo claramente.
+- Si la transcripción no corresponde al programa "La venganza será terrible", indicalo claramente.
+
+Salida:
+- Devolvé Markdown válido.
+- Agregar timespamps en cada segmento significativo, usando el formato [0:00:00](#play-0:00:00) donde se pasó a h:mm:ss el timespamp original de la transcripción.
+- Usá este formato general como ejemplo para el resumen, adaptándolo según el contenido de la transcripción:
+
+## Estudios Radio AM 750
+##### Alejandro Dolina, Patricio Barton
+
+###### Introducción
+• Entrada [0:01:30](#play-0:01:30)
+
+###### Segmento Inicial
+• ¿Quieres contruir tu propia calesita? [0:09:41](#play-0:09:41)
+• Oyentes
+
+###### Segmento Dispositivo
+• Los payasos [0:52:14](#play-0:52:14)
+• Me suena quizá a Horacio Ferrer [1:05:44](#play-1:05:44)
+
+###### Segmento Humorístico
+• La paciencia como factor fundamental en diversas profesiones
+
+###### Sordo Gancé / Manuel Moreira
+• Presentación
+• _"Añoranzas"_ ♫ (José María Aguilar)
+• _"Once Upon a Long Ago"_ ♫ (Paul McCartney)
+• _"El Motivo"_ ♫ (Pascual Contursi/Juan Carlos Cobián)
+• _"María Ninguém"_ ♫ (Carlos Lyra/[João Gilberto](https://www.youtube.com/watch?v=pb2NLNHpFCA))
+• _"Sucu Sucu"_ ♫ (Tarateño Rojas)
+
+
+""".strip()
+
+
+class ValidationError(Exception):
+    """Raised when the audio cannot be processed."""
+
+
+@dataclass(frozen=True)
+class Audio:
+    id: int
+    post_id: int
+    speech_to_text_status: int
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Validate an audio record, summarize its transcript, and print Markdown."
+    )
+    parser.add_argument("audio_id", type=int, help="ID del audio a procesar")
+    return parser.parse_args()
+
+
+def load_database_url() -> str:
+    load_dotenv()
+    database_url = os.getenv("DATABASE_URL")
+
+    if not database_url:
+        raise ValidationError("DATABASE_URL no está definido en .env")
+
+    return normalize_database_url(database_url)
+
+
+def normalize_database_url(database_url: str) -> str:
+    if database_url.startswith("mysql://"):
+        return database_url.replace("mysql://", "mysql+pymysql://", 1)
+
+    return database_url
+
+
+def create_database_engine(database_url: str) -> Engine:
+    return create_engine(database_url)
+
+
+def get_audio(engine: Engine, audio_id: int) -> Audio:
+    query = text("""
+        SELECT id, post_id, speech_to_text_status
+        FROM audios
+        WHERE id = :audio_id
+        """)
+
+    with engine.connect() as connection:
+        row = connection.execute(query, {"audio_id": audio_id}).mappings().first()
+
+    if row is None:
+        raise ValidationError(f"No existe audio con id {audio_id}")
+
+    return Audio(
+        id=row["id"],
+        post_id=row["post_id"],
+        speech_to_text_status=row["speech_to_text_status"],
+    )
+
+
+def validate_audio_status(audio: Audio) -> None:
+    if audio.speech_to_text_status != EXPECTED_SPEECH_TO_TEXT_STATUS:
+        raise ValidationError(
+            "El audio "
+            f"{audio.id} tiene speech_to_text_status={audio.speech_to_text_status}; "
+            f"se esperaba {EXPECTED_SPEECH_TO_TEXT_STATUS}"
+        )
+
+
+def validate_post_content_is_empty(engine: Engine, post_id: int) -> None:
+    query = text("""
+        SELECT content
+        FROM posts
+        WHERE id = :post_id
+        """)
+
+    with engine.connect() as connection:
+        row = connection.execute(query, {"post_id": post_id}).mappings().first()
+
+    if row is None:
+        raise ValidationError(f"No existe post con id {post_id}")
+
+    content = row["content"]
+    if content is not None and content.strip() != "":
+        raise ValidationError(f"El post {post_id} ya tiene contenido")
+
+
+def get_transcript(engine: Engine, audio_id: int) -> str:
+    query = text("""
+        SELECT text
+        FROM texts
+        WHERE audio_id = :audio_id
+        ORDER BY time ASC
+        """)
+
+    with engine.connect() as connection:
+        rows = connection.execute(query, {"audio_id": audio_id}).scalars().all()
+
+    return " ".join(text_part for text_part in rows if text_part is not None)
+
+
+def load_openai_model() -> str:
+    load_dotenv()
+    model = os.getenv("OPENAI_MODEL")
+
+    if not model:
+        raise ValidationError("OPENAI_MODEL no está definido en .env")
+
+    return model
+
+
+def load_openai_api_key() -> str:
+    load_dotenv()
+    api_key = os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_SECRET_KEY")
+
+    if not api_key:
+        raise ValidationError(
+            "OPENAI_API_KEY no está definido en .env ni en el entorno"
+        )
+
+    return api_key
+
+
+def build_summary_input(transcript: str) -> str:
+    return f"""
+Transcripción:
+
+{transcript}
+""".strip()
+
+
+def summarize_transcript(transcript: str, client: OpenAI, model: str) -> str:
+    response = client.responses.create(
+        model=model,
+        instructions=SUMMARY_INSTRUCTIONS,
+        input=build_summary_input(transcript),
+    )
+
+    return response.output_text
+
+
+def run(audio_id: int) -> str:
+    database_url = load_database_url()
+    model = load_openai_model()
+    api_key = load_openai_api_key()
+    engine = create_database_engine(database_url)
+
+    try:
+        audio = get_audio(engine, audio_id)
+        validate_audio_status(audio)
+        validate_post_content_is_empty(engine, audio.post_id)
+
+        transcript = get_transcript(engine, audio.id)
+
+        with OpenAI(api_key=api_key) as client:
+            return summarize_transcript(transcript, client, model)
+    finally:
+        engine.dispose()
+
+
+def main() -> int:
+    args = parse_args()
+
+    try:
+        summary = run(args.audio_id)
+    except (OpenAIError, SQLAlchemyError, ValidationError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    print(summary)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

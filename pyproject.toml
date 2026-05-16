@@ -1,0 +1,16 @@
+[project]
+name = "vdp-markdown-generator"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "openai>=2.0.0",
+    "pymysql>=1.1.1",
+    "pytest>=8.3.4",
+    "python-dotenv>=1.0.1",
+    "sqlalchemy>=2.0.36",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
