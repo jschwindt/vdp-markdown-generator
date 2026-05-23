@@ -185,6 +185,13 @@ def test_summary_instructions_require_timestamps_at_item_start():
     assert "• [0:01:30](#play-0:01:30) Entrada" in SUMMARY_INSTRUCTIONS
 
 
+def test_summary_instructions_group_same_topic_into_brief_title():
+    assert "Agrupá fragmentos consecutivos" in SUMMARY_INSTRUCTIONS
+    assert "mismo tema en un solo ítem" in SUMMARY_INSTRUCTIONS
+    assert "timestamp del primer fragmento relevante del bloque" in SUMMARY_INSTRUCTIONS
+    assert "título sintético" in SUMMARY_INSTRUCTIONS
+
+
 def test_load_openai_model_reads_environment(monkeypatch):
     monkeypatch.setenv("OPENAI_MODEL", "gpt-test")
 

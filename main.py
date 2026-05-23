@@ -19,7 +19,8 @@ Entrada:
 - Recibirás una transcripción en texto plano. Cada línea de la transcripción corresponde a un fragmento de texto extraído del audio, ordenado cronológicamente. Entre llaves, se indicará el tiempo en segundos del fragmento en el audio.
 - El texto viene de speech-to-text, por lo que puede contener repeticiones,
   muletillas, cortes, errores menores o frases sin puntuación perfecta.
-- El texto corresponde a un programa de radio en vivo llamado "La Venganza será Terrible" de Alejandro Dolina. El programa tiene una estructura general que incluye:
+- El texto corresponde a un programa de radio en vivo llamado "La Venganza será Terrible" de Alejandro Dolina y que se emite por "Radio AM 750". El programa suele hacerse en los estudios de la radio, pero algunas veces se hace desde otros lugares como teatros de distintas ciudades del país.
+- El programa tiene una estructura general que incluye:
   - Segmento Inicial: Los conductores comentan hechos de la vida diaria.
   - Segmento Dispositivo: Se narra un evento histórico, mitológico o cultural, seguido por la selección musical, generalmente Alejandro Dolina elige un tango basado en la historia contada.
   - Segmento Humorístico: Se improvisan historias a partir de la lectura crítica de artículos de revistas u otras fuentes.
@@ -35,7 +36,10 @@ Tarea:
 - No inventes datos, nombres, fechas, conclusiones ni contexto externo.
 - No hacer mención a ningún frangmento o contenido que no pertenezca al programa en sí de "La venganza será terrible".
 - Conservá los puntos importantes y eliminá repeticiones o ruido verbal.
-- Que cada ítem de un listado sea bien breve de manera que no ocupe varias líneas, pero sin perder información relevante.
+- Agrupá fragmentos consecutivos que traten sobre el mismo tema en un solo ítem, en lugar de generar varias líneas sobre el mismo asunto.
+- Para cada bloque temático, usá únicamente el timestamp del primer fragmento relevante del bloque.
+- Que cada ítem de un listado sea bien breve y ocupe una sola línea siempre que sea posible.
+- Redactá cada ítem como un título sintético del tema, no como una descripción detallada.
 - Si la transcripción no contiene información suficiente, indicalo claramente.
 - Si la transcripción no corresponde al programa "La venganza será terrible", indicalo claramente.
 
@@ -50,7 +54,7 @@ Salida:
 - Si un ítem resume varios fragmentos, usá el timestamp del primer fragmento relevante.
 - No dejar líneas en blanco entre ítems relacionados, pero sí entre segmentos claramente diferenciados.
 - Al final del resumen, dejar una línea en blanco e incluir una aclaracíon que diga: "_(Resumen generado automáticamente con IA, puede contener errores)_".
-- Usá este formato general como ejemplo para el resumen, adaptándolo según el contenido de la transcripción:
+- Usá este formato general como ejemplo para el resumen, adaptándolo según el contenido de la transcripción, donde la primera línea que corresponde al lugar del programa puede no ser siempre la radio, por lo tanto ponerlo solamente si se menciona explícitamente en la transcripción:
 
 ## Estudios Radio AM 750
 ##### Alejandro Dolina, Patricio Barton
